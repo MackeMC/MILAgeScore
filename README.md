@@ -3,7 +3,7 @@
 ## Purpose
 The MILAgeScore project is designed to predict biological age (or "Age Score") from high-content imaging data of cells using a **Multiple Instance Learning (MIL)** framework combined with **Ordinal Regression**. 
 
-Instead of predicting the age of individual cells (which is noisy and lacks ground truth at the single-cell level), this project groups cells from the same biological sample (well) into "bags" and predicts the sample-level age. This approach allows the model to learn which cell phenotypes are most representative of aging and senescence.
+Instead of predicting the age of individual cells (which is noisy and lacks ground truth at the single-cell level), this project uses Multiple Instance Learning to predict sample-level age. This approach allows the model to learn which cell phenotypes are most representative of aging and senescence.
 
 ---
 
@@ -11,18 +11,18 @@ Instead of predicting the age of individual cells (which is noisy and lacks grou
 
 The model is built as a deep neural network with three primary components:
 
-### 1. Instance Encoder (`InstanceEncoder`)
+### 1. Instance Encoder
 *   **Function:** Processes individual cell features (both manual morphological features and latent embeddings from pre-trained models).
 *   **Architecture:** A multi-layer perceptron (MLP) with residual-like skip connections (depending on implementation details) and dropout for regularisation.
 *   **Role:** Transforms raw high-dimensional cell features into a shared latent embedding space.
 
-### 2. Attention MIL Aggregator (`AttentionMILAggregator`)
+### 2. Attention MIL Aggregator
 *   **Type of Network:** **Gated Attention Mechanism**.
 *   **Function:** Aggregates embeddings from all cells in a bag into a single bag-level representation.
 *   **Mechanism:** It learns a weight (attention score) for each cell. Cells that display strong morphological markers of aging receive higher weights, meaning they contribute more to the final bag-level prediction.
 *   **Benefit:** Provides interpretability by identifying which specific cells the model is "looking at" to determine the age score.
 
-### 3. CORN Head (`CORNHead`)
+### 3. CORN Head
 *   **Type of Network:** **Conditional Ordinal Regression for Deep Learning (CORN)**.
 *   **Function:** Maps the bag-level embedding to an ordinal rank.
 *   **Logic:** Aging is a continuous but often discretised process (e.g., passage numbers or age brackets). Standard classification ignores the ordering, while regression assumes linear distances. CORN treats the problem as a series of binary classification tasks (is age > k?), ensuring the predicted probabilities are monotonic and respect the ordinal nature of aging.
