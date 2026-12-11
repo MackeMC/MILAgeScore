@@ -441,6 +441,7 @@ def main():
     }, indent=2), encoding="utf-8")
 
     env = os.environ.copy()
+    env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     if not args.wandb:
         env["WANDB_MODE"] = "disabled"
     env.setdefault("PYTHONUNBUFFERED", "1")
@@ -454,6 +455,8 @@ def main():
             print(f"[{i:02d}/{len(plan)}] SKIP {arm}/seed{seed}/ho{ho}")
             continue
 
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
         run_name = f"{study}_{arm}_s{seed}_ho{ho}"
         cfg = build_run_config(base_cfg, arm, seed, ho, run_dir, run_name, study, project_root,

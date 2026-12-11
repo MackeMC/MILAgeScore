@@ -313,3 +313,5 @@ def test_runner_dry_run_cli():
     assert "8 arms x 3 seeds x 2 lines = 48 runs" in res.stdout
     for arm in runner.ARM_ORDER:
         assert arm in res.stdout
+    src = (PROJECT_ROOT / "run_arch_ablation_loco.py").read_text(encoding="utf-8")
+    assert 'PYTHONIOENCODING="utf-8"' in src and 'PYTHONUTF8="1"' in src
