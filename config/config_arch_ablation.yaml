@@ -1,0 +1,89 @@
+# Base config for run_arch_ablation_loco.py (reduced-channel P5-P15 log1p+z dataset)
+# 14,363 cells | 42 features (30 manual + 12 active latents) | K = 11 per-passage classes (P5-P15)
+# Fixed training protocol across all arms:
+#   cells_per_bag = 50, bags_per_group = 200, batch_size = 64
+#   LOCO with inner-validation wells, deterministic validation bags, continuous val/mae_s monitoring.
+# run_arch_ablation_loco.py overrides model/training/bags arm settings, random_seed, held_out_line,
+# outputs.*, and wandb.* per run.
+
+data:
+  features_path: "data/raw/latent_and_size/full_dset_log_z.csv"
+  manual_features_path: "data/raw/fluorescence/MSC_221_222_passage_features_z_scored.csv"
+  latent_embeddings_path: "na"
+  labels_path: "data/raw/latent_and_size/full_dset_labels.csv"
+  processed_dir: "data/processed_reduced_p05_15/"
+  feature_set: "both"                              # "both" | "manual" | "latent"
+
+  grouping:
+    mode: "individual"
+
+  variance_threshold: 0.001
+  correlation_filter: false
+  correlation_threshold: 0.95
+  latent_collapse_threshold: 0.01
+
+bags:
+  cells_per_bag: 50
+  bags_per_group: 200
+  val_bags_per_group: 30
+  max_well_fraction: 0.5
+  deterministic_val_bags: true                     # fixed validation/held-out bags across epochs
+  random_seed: 0
+
+model:
+  encoder_type: "mlp"                              # "mlp" | "geglu"
+  encoder_hidden: 32
+  embedding_dim: 24
+  encoder_output_norm: false                       # false preserves cell-level norm magnitude
+  pooling: "sigmoid_mean"                          # "attention" | "mean" | "attention_prevalence" | "sigmoid_mean"
+  attention_dim: 12
+  attention_bias: true
+  attention_gate_bias_init: -1.0
+  attention_temperature: 1.0
+  head_type: "linear_corn"                         # "mlp_corn" | "linear_corn" | "coral"
+  head_hidden: 64
+  feature_gate: false
+  feature_gate_init: 1.0
+  input_dropout: 0.0
+  dropout_encoder: 0.2
+  dropout_attention: 0.0
+  dropout_head: 0.3
+
+training:
+  epochs: 100
+  batch_size: 64
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  val_fraction: 0.2
+  patience: 15
+  early_stop_min_delta: 0.0001
+  scheduler_patience: 7
+  min_lr: 1.0e-06
+  max_grad_norm: 1.0
+  loss_type: null                                  # auto-inferred from model.head_type ("corn" | "coral")
+  lambda_aux: 0.0
+  lambda_feature_gate: 0.0
+  force_cpu: false
+
+validation:
+  scheme: "loco"
+  inner_val: true
+  held_out_line: "2"
+  monitor_metric: "val/mae_s"                      # smooth expected-rank score MAE on inner-val wells
+
+evaluate:
+  n_bag_samples: 30
+  n_bag_samples_explain: 20
+  skip_treatments: true
+  checkpoint_path: null
+
+outputs:
+  checkpoint_dir: "outputs/checkpoints/"
+  log_dir:        "outputs/logs/"
+  figure_dir:     "outputs/figures/"
+
+wandb:
+  project: "MILAgeScore_Arch_Ablation"
+  run_name: "arch_ablation"
+  tags: ["MIL", "arch-ablation", "LOCO", "P5-P15", "reduced-channels"]
+  notes: "Ordered architecture & attention ablation on reduced-channel P5-P15 LOCO benchmark"

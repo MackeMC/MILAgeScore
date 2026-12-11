@@ -38,7 +38,7 @@ import wandb
 from tqdm import tqdm
 
 from src.losses import compute_metrics, compute_score_metrics
-from src.scoring import rank_from_logits_np, score_from_logits_np
+from src.scoring import rank_from_logits_np, score_from_logits_np, scoring_mode_from_model
 from src.split_loco import loco_metrics
 
 
@@ -67,10 +67,12 @@ def train_one_epoch(
     """
     model.train()
     max_grad_norm = cfg['training'].get('max_grad_norm', 1.0)
+    mode = scoring_mode_from_model(model)
 
     running = {
         'loss/corn'  : [],
         'loss/aux'   : [],
+        'loss/gate'  : [],
         'loss/total' : [],
         'mae'        : [],
     }
@@ -84,7 +86,8 @@ def train_one_epoch(
         optimizer.zero_grad(set_to_none=True)
 
         logits, attn = model(bags)                          # (B, K-1), (B, N)
-        loss, loss_components = criterion(logits, s_labels)
+        fg = model.feature_gate_values() if hasattr(model, 'feature_gate_values') else None
+        loss, loss_components = criterion(logits, s_labels, feature_gates=fg)
 
         loss.backward()
 
@@ -95,13 +98,14 @@ def train_one_epoch(
 
         # Batch-level MAE for progress monitoring
         with torch.no_grad():
-            pred_ranks = rank_from_logits_np(logits)
+            pred_ranks = rank_from_logits_np(logits, mode=mode)
             true_ranks = encoder.encode(s_labels.cpu()).numpy()
             batch_mae  = float(np.mean(np.abs(pred_ranks - true_ranks)))
 
         # Accumulate
         for k, v in loss_components.items():
-            running[k].append(v)
+            if k in running:
+                running[k].append(v)
         running['mae'].append(batch_mae)
 
         # Update tqdm postfix
@@ -122,6 +126,7 @@ def train_one_epoch(
         'train/loss_total' : float(np.mean(running['loss/total'])),
         'train/loss_corn'  : float(np.mean(running['loss/corn'])),
         'train/loss_aux'   : float(np.mean(running['loss/aux'])),
+        'train/loss_gate'  : float(np.mean(running['loss/gate'])) if running['loss/gate'] else 0.0,
         'train/mae'        : float(np.mean(running['mae'])),
     }
 
@@ -155,6 +160,7 @@ def validate_one_epoch(
     all_true_scores : np.ndarray (n_val_bags,) — true s ∈ [0, 1]
     """
     model.eval()
+    mode = scoring_mode_from_model(model)
 
     all_pred_ranks  = []
     all_true_ranks  = []
@@ -169,13 +175,14 @@ def validate_one_epoch(
         s_labels = s_labels.to(device, non_blocking=True)
 
         logits, _ = model(bags)
-        loss, loss_components = criterion(logits, s_labels)
+        fg = model.feature_gate_values() if hasattr(model, 'feature_gate_values') else None
+        loss, loss_components = criterion(logits, s_labels, feature_gates=fg)
         running_loss.append(loss_components['loss/total'])
 
-        pred_ranks  = rank_from_logits_np(logits)
+        pred_ranks  = rank_from_logits_np(logits, mode=mode)
         true_ranks  = encoder.encode(s_labels.cpu()).numpy()
         # Continuous expected-value score — granular, single source of truth.
-        pred_scores = score_from_logits_np(logits, encoder.num_classes).astype(np.float32)
+        pred_scores = score_from_logits_np(logits, encoder.num_classes, mode=mode).astype(np.float32)
         true_scores = s_labels.cpu().numpy()
 
         all_pred_ranks.append(pred_ranks)
@@ -382,11 +389,9 @@ def train(
     held_out = val_cfg.get('held_out_line', None)
     inner_val_enabled = val_cfg.get('inner_val', False)
 
-    # Monitor inner validation if enabled, otherwise loco/mae_s or val/mae
-    if inner_val_enabled:
-        monitor_key = 'val/mae' # calculated on inner_val_loader
-    else:
-        monitor_key = 'loco/mae_s' if is_loco else 'val/mae'
+    # Monitor continuous val/mae_s by default under inner_val (configurable via validation.monitor_metric)
+    default_monitor = 'val/mae_s' if inner_val_enabled else ('loco/mae_s' if is_loco else 'val/mae_s')
+    monitor_key = val_cfg.get('monitor_metric') or default_monitor
 
     # ── Optimiser ──────────────────────────────────────────────────────────────
     optimizer = torch.optim.AdamW(
@@ -477,7 +482,7 @@ def train(
             loco_val_metrics.update(loco_block)
 
         # ── Monitored value ──────────────────────────────────────────────────────
-        monitor_value = val_metrics.get(monitor_key, val_metrics['val/mae'])
+        monitor_value = val_metrics.get(monitor_key, loco_val_metrics.get(monitor_key, val_metrics['val/mae_s']))
 
         # ── LR scheduler step ──────────────────────────────────────────────────
         scheduler.step(monitor_value)
@@ -497,6 +502,13 @@ def train(
         else:
             log_dict.update(val_metrics)
 
+        if hasattr(model, 'feature_gate_values'):
+            fg = model.feature_gate_values()
+            if fg is not None:
+                fg_det = fg.detach()
+                log_dict['gate/mean'] = float(fg_det.mean().item())
+                log_dict['gate/active_gt_05'] = int((fg_det > 0.5).sum().item())
+
         wandb.log(log_dict)
 
         # ── Per-epoch CSV row ──────────────────────────────────────────────────
@@ -510,6 +522,7 @@ def train(
             csv_row.update({
                 'innerval_loss': val_metrics['val/loss'],
                 'innerval_mae': val_metrics['val/mae'],
+                'innerval_mae_s': val_metrics['val/mae_s'],
                 'heldout_loss': loco_val_metrics['val/loss'],
                 'heldout_mae_s': loco_val_metrics.get('loco/mae_s', float('nan')),
                 'heldout_spearman': loco_val_metrics.get('loco/spearman_rho', float('nan')),
@@ -518,6 +531,7 @@ def train(
             csv_row.update({
                 'val_loss': val_metrics['val/loss'],
                 'val_mae': val_metrics['val/mae'],
+                'val_mae_s': val_metrics['val/mae_s'],
                 'loco_mae_s': val_metrics.get('loco/mae_s', float('nan')),
                 'loco_spearman': val_metrics.get('loco/spearman_rho', float('nan')),
             })

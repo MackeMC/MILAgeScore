@@ -38,7 +38,7 @@ import torch.nn as nn
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 from tqdm import tqdm
-from coral_pytorch.dataset import corn_label_from_logits
+from src.scoring import score_from_logits, scoring_mode_from_model
 
 # ── Attention weight extraction ────────────────────────────────────────────────
 @torch.no_grad()
@@ -82,6 +82,7 @@ def extract_attention_weights(
     well_idx     = {w: np.where(well_names == w)[0] for w in unique_wells}
 
     model.eval()
+    mode = scoring_mode_from_model(model)
 
     for _ in range(n_bag_samples):
         pool_parts = []
@@ -103,8 +104,7 @@ def extract_attention_weights(
         logits, attn = model(bag)                          # attn: (1, N)
         attn_np      = attn.squeeze(0).cpu().numpy()       # (N,)
 
-        pred_rank = int(corn_label_from_logits(logits).cpu().item())
-        pred_score = pred_rank / (encoder.num_classes - 1)
+        pred_score = float(score_from_logits(logits, encoder.num_classes, mode=mode).item())
 
         # Accumulate per original cell index
         for local_i, global_i in enumerate(bag_idx):

@@ -264,6 +264,7 @@ class CellBagDataset(Dataset):
         w_manual: float = 1.0,
         w_latent: float = 1.0,
         random_seed: int = 42,
+        deterministic: bool = False,
     ):
         self.cells_per_bag     = cells_per_bag
         self.bags_per_group    = bags_per_group
@@ -271,6 +272,7 @@ class CellBagDataset(Dataset):
         self.w_manual          = w_manual
         self.w_latent          = w_latent
         self.rng               = np.random.default_rng(random_seed)
+        self.deterministic     = bool(deterministic)
 
         # Subset to this split's indices only
         self.features_manual = features_manual[cell_idx]   # (n_split_cells, n_manual)
@@ -311,11 +313,19 @@ class CellBagDataset(Dataset):
                 print(f"  ⚠ cell_line {cell_line} P{passage}: only {total_cells} cells "
                       f"< cells_per_bag={cells_per_bag} — bags will sample with replacement")
 
+        self._cached_bags = None
+        if self.deterministic:
+            self._cached_bags = [
+                self._sample_bag(self.group_well_cells[(self.group_index[i % self.n_groups][0], self.group_index[i % self.n_groups][1])])
+                for i in range(self.n_groups * self.bags_per_group)
+            ]
+
         print(f"\nCellBagDataset initialised:")
         print(f"  Groups          : {self.n_groups}")
         print(f"  Bags per group  : {bags_per_group}")
         print(f"  Total bags      : {self.n_groups * bags_per_group}")
         print(f"  Cells per bag   : {cells_per_bag}")
+        print(f"  Deterministic   : {self.deterministic}")
         print(f"  Feature dim     : {self.n_features} "
               f"({features_manual.shape[1]} manual × {w_manual} + "
               f"{features_latent.shape[1]} latent × {w_latent})")
@@ -332,10 +342,10 @@ class CellBagDataset(Dataset):
         meta    : dict — group metadata for logging (not consumed by the model)
         """
         group_idx               = idx % self.n_groups
-        cell_line, passage, s        = self.group_index[group_idx]
+        cell_line, passage, s   = self.group_index[group_idx]
         well_dict               = self.group_well_cells[(cell_line, passage)]
 
-        sampled_idx             = self._sample_bag(well_dict)
+        sampled_idx = self._cached_bags[idx] if self._cached_bags is not None else self._sample_bag(well_dict)
 
         manual_block = self.features_manual[sampled_idx] * self.w_manual
         latent_block = self.features_latent[sampled_idx] * self.w_latent
@@ -504,6 +514,8 @@ def build_dataloaders(processed_dir: str, cfg: dict) -> tuple[DataLoader, DataLo
         random_seed=bags_cfg['random_seed'],
     )
 
+    det_val = bool(bags_cfg.get('deterministic_val_bags', True))
+
     if inner_val:
         inner_dataset = CellBagDataset(
             features_manual=features_manual,
@@ -516,6 +528,7 @@ def build_dataloaders(processed_dir: str, cfg: dict) -> tuple[DataLoader, DataLo
             w_manual=w_manual,
             w_latent=w_latent,
             random_seed=bags_cfg['random_seed'] + 1,
+            deterministic=det_val,
         )
         heldout_dataset = CellBagDataset(
             features_manual=features_manual,
@@ -528,6 +541,7 @@ def build_dataloaders(processed_dir: str, cfg: dict) -> tuple[DataLoader, DataLo
             w_manual=w_manual,
             w_latent=w_latent,
             random_seed=bags_cfg['random_seed'] + 2,
+            deterministic=det_val,
         )
     else:
         val_dataset = CellBagDataset(
@@ -541,6 +555,7 @@ def build_dataloaders(processed_dir: str, cfg: dict) -> tuple[DataLoader, DataLo
             w_manual=w_manual,
             w_latent=w_latent,
             random_seed=bags_cfg['random_seed'] + 1,
+            deterministic=det_val,
         )
 
     # 7. Wrap in DataLoaders
