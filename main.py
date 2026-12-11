@@ -277,9 +277,10 @@ def run_evaluate(cfg: dict, device: torch.device, logger):
         save_eval_results(trajectory_df, None, None, cfg, run_name)
 
     # ── TASK 1: Export Bag-Level and Group-Level Results ──────────────────────
-    if cfg.get('validation', {}).get('inner_val', False) or 'outputs/review' in cfg['outputs'].get('log_dir', ''):
+    is_loco_inner = cfg.get('validation', {}).get('scheme', 'group').lower() == 'loco' and cfg.get('validation', {}).get('inner_val', False)
+    if is_loco_inner or 'outputs/review' in cfg['outputs'].get('log_dir', ''):
         out_dir = Path(cfg['outputs']['log_dir'])
-        
+
         # 1. Bag-level predictions
         bag_rows = []
         for _, row in trajectory_df.iterrows():

@@ -432,7 +432,7 @@ def build_dataloaders(processed_dir: str, cfg: dict) -> tuple[DataLoader, DataLo
     # 2. Split
     val_cfg = cfg.get('validation', {})
     scheme = val_cfg.get('scheme', 'group').lower()
-    inner_val = val_cfg.get('inner_val', False)
+    inner_val = bool(val_cfg.get('inner_val', False)) and scheme == 'loco'
     inner_wells_df = None
 
     if scheme == 'binned_kfold':
