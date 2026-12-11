@@ -1,0 +1,73 @@
+# Base config for run_ablation_loco.py
+# Per-passage classes, both lines restricted to P4-P15 (scripts/make_passage_subset.py),
+# leave-one-cell-line-out with inner-validation wells. The runner overrides:
+#   bags.cells_per_bag, bags.bags_per_group, bags.random_seed, training.batch_size,
+#   validation.held_out_line, outputs.*, wandb.*
+data:
+  features_path: "data/raw/output_full_dset.csv"
+  manual_features_path: "na"
+  latent_embeddings_path: "na"
+  labels_path: "data/raw/output_labels.csv"
+  processed_dir: "data/processed_p04_15/"     # one class per passage, 12 classes in both lines
+  feature_set: "both"                         # "both" | "manual" | "latent"
+
+  grouping:
+    mode: "individual"
+
+  variance_threshold: 0.001
+  correlation_filter: false
+  correlation_threshold: 0.95
+  latent_collapse_threshold: 0.01
+
+bags:
+  cells_per_bag: 100
+  bags_per_group: 200
+  val_bags_per_group: 30
+  max_well_fraction: 0.5
+  random_seed: 0
+
+model:
+  encoder_hidden: 32
+  embedding_dim: 64
+  attention_dim: 64
+  head_hidden: 64
+  dropout_encoder: 0.3
+  dropout_attention: 0.25
+  dropout_head: 0.3
+
+training:
+  epochs: 100
+  batch_size: 64
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  val_fraction: 0.2
+  patience: 15
+  early_stop_min_delta: 0.0001
+  scheduler_patience: 7
+  min_lr: 1.0e-06
+  max_grad_norm: 1.0
+  lambda_aux: 0.0
+  force_cpu: false
+
+validation:
+  scheme: "loco"
+  inner_val: true          # one well per passage of the training line; selects the checkpoint
+  held_out_line: "2"
+  # no n_bins: classes are passages
+
+evaluate:
+  n_bag_samples: 30
+  n_bag_samples_explain: 20
+  skip_treatments: true
+  checkpoint_path: null
+
+outputs:
+  checkpoint_dir: "outputs/checkpoints/"
+  log_dir:        "outputs/logs/"
+  figure_dir:     "outputs/figures/"
+
+wandb:
+  project: "MILAgeScore_Ablation_LOCO"
+  run_name: "abl_loco"
+  tags: ["MIL", "ordinal", "CORN", "per-passage", "P4-P15"]
+  notes: "per-passage LOCO ablation"

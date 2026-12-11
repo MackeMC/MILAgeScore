@@ -1,12 +1,16 @@
 data:
-  features_path: "data/raw/output_full_dset.csv"    # For use if embeddings and manual feats are together: latent feat cols have "latent" in name
-  manual_features_path: "na"                  # Use this and below if they are separated, use "na" if not using
+  features_path: "data/raw/latent_and_size/full_dset_log_z.csv"    # For use if embeddings and manual feats are together: latent feat cols have "latent" in name
+  manual_features_path: "data/raw/fluorescence/MSC_221_222_passage_features_z_scored.csv"                  # Use this and below if they are separated, use "na" if not using
   latent_embeddings_path: "na"
-  labels_path: "data/raw/output_labels.csv"    # path to labels metaadata file
-  processed_dir: "data/processed/"
+  labels_path: "data/raw/latent_and_size/full_dset_labels.csv"    # path to labels metaadata file
+  processed_dir: "data/processed_reduced_p05_15"
   # Select which feature blocks to use when training/evaluating the model.
   # one of: "both" | "manual" | "latent"
   feature_set: "both"
+
+  grouping:
+    mode: individual  # "individual" or "binned"
+    n_bins: 10
 
   variance_threshold: 0.001
   correlation_filter: false
@@ -14,19 +18,19 @@ data:
   latent_collapse_threshold: 0.01
 
 bags:
-  cells_per_bag: 100
-  bags_per_group: 16
-  val_bags_per_group: 16
-  max_well_fraction: 0.35
-  random_seed: 42
+  cells_per_bag: 50
+  bags_per_group: 200
+  val_bags_per_group: 30
+  max_well_fraction: 0.5
+  random_seed: 0
   # w_manual and w_latent are resolved automatically as sqrt(n_latent/n_manual)
   # Uncomment to override:
   # w_manual: 4.427
   # w_latent: 1.0
 
 model:
-  encoder_hidden: 64
-  embedding_dim: 128
+  encoder_hidden: 32
+  embedding_dim: 64
   attention_dim: 64
   head_hidden: 64
   dropout_encoder: 0.3
@@ -37,7 +41,7 @@ model:
 
 training:
   epochs: 100
-  batch_size: 16
+  batch_size: 64
   learning_rate: 0.001
   weight_decay: 0.0001
   val_fraction: 0.2
@@ -56,20 +60,23 @@ training:
 validation:
   scheme: "loco"          # "group" for the fix-confirmation run, "loco" for generalisation
   held_out_line: "2"      # cell line to hold out (string, matches standardised column)
+  inner_val: true
+  n_bins: 10
 
 evaluate:
   n_bag_samples: 30           # bags to average over for stable age score
-  n_bag_samples_explain: 10   # bags per group for IG (expensive — keep lower)
+  n_bag_samples_explain: 30   # bags per group for IG (expensive — keep lower)
+  n_bag_samples_attention: 1000     # new — feeds attention coverage only,
   checkpoint_path: null      # null = auto-resolve from wandb run name + outputs dir
 
 
 outputs:
-  checkpoint_dir: "outputs/checkpoints/"
-  log_dir:        "outputs/logs/"
-  figure_dir:     "outputs/figures/"
+  checkpoint_dir: "outputs/loco_HO_L2/checkpoints/"
+  log_dir: "outputs/loco_HO_L2/logs/"
+  figure_dir: "outputs/loco_HO_L2/figures/"
 
 wandb:
-  project: "MILAgeScore_v2"
-  run_name: "loco_test_1"
+  project: "MILAgeScore_LOCO_v3"
+  run_name: "loco_HO_L2_R2"
   tags: ["MIL", "ordinal", "senescence", "CORN"]
-  notes: "LOCO: train line 1 -> validate line 2; full-vocab encoder; continuous-s metrics"
+  notes: "LOCO : train line 1 -> validate line 2; 10 bins"
