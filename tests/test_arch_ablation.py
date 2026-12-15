@@ -326,3 +326,22 @@ def test_runner_dry_run_cli():
 
     src = (PROJECT_ROOT / "run_arch_ablation_loco.py").read_text(encoding="utf-8")
     assert 'PYTHONIOENCODING="utf-8"' in src and 'PYTHONUTF8="1"' in src
+
+
+def test_frozen_geglu_production_config():
+    cfg_path = PROJECT_ROOT / "config" / "config_geglu_final.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    model = build_model(cfg, in_features=52, num_classes=11)
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    assert n_params == 5111
+
+    mp, tp, _ = runner.arm_patch("arm5_geglu", pooling_override="attention")
+    for key in ("encoder_type", "encoder_hidden", "embedding_dim", "encoder_output_norm", "pooling",
+                "attention_dim", "attention_bias", "attention_gate_bias_init", "head_type",
+                "feature_gate", "input_dropout", "dropout_encoder", "dropout_attention"):
+        assert cfg["model"][key] == mp[key], f"Mismatch on model.{key}"
+    assert cfg["training"]["learning_rate"] == tp["learning_rate"]
+    assert cfg["training"]["weight_decay"] == tp["weight_decay"]
+    assert cfg["validation"]["monitor_metric"] == "val/mae_s"
+    assert cfg["bags"]["deterministic_val_bags"] is True
+

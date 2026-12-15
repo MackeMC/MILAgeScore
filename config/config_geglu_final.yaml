@@ -1,0 +1,97 @@
+# Frozen production config for MILAgeScore (arm5_geglu winner from LOCO architecture ablation)
+# Architecture: GEGLU encoder (D->32->24, no trailing LN, input_dropout=0.15)
+#               + biased gated softmax attention (L=12, gate_bias_init=-1.0, dropout=0.0)
+#               + linear CORN head (24->K-1).
+# Parameter count: 5,111 at D=52, K=11 (3.4x smaller than 17,194-param baseline).
+#
+# Usage:
+#   # Feature-set LOCO evaluation (both vs autofluorescence vs shape latents vs morphology):
+#   python run_ablation_loco.py --name geglu_feature_ablation --base-config config/config_geglu_final.yaml \
+#       --only-bag-sizes 50 --only-bags-per-group 200 --only-batch-sizes 64 \
+#       --feature-sets both fluor latent morph manual
+#
+#   # Single LOCO or two-line training + evaluation (set validation.scheme: "group", inner_val: false for two-line):
+#   python main.py --config config/config_geglu_final.yaml --mode both
+
+data:
+  features_path: "data/raw/latent_and_size/full_dset_log_z.csv"
+  manual_features_path: "data/raw/fluorescence/MSC_221_222_passage_features_z_scored.csv"
+  latent_embeddings_path: "na"
+  labels_path: "data/raw/latent_and_size/full_dset_labels.csv"
+  processed_dir: "data/processed_reduced_p05_15"
+  feature_set: "both"                              # "both" | "manual" | "latent"
+
+  grouping:
+    mode: "individual"                             # per-passage classes (P5-P15, K=11)
+
+  variance_threshold: 0.001
+  correlation_filter: false
+  correlation_threshold: 0.95
+  latent_collapse_threshold: 0.01
+
+bags:
+  cells_per_bag: 50
+  bags_per_group: 200
+  val_bags_per_group: 30
+  max_well_fraction: 0.5
+  deterministic_val_bags: true                     # fixed val/held-out bags across epochs
+  random_seed: 0
+  # w_manual and w_latent are resolved automatically as sqrt(n_latent / n_manual)
+
+model:
+  encoder_type: "geglu"
+  encoder_hidden: 32
+  embedding_dim: 24
+  encoder_output_norm: false                       # preserves cell-embedding amplitude into attention + linear CORN
+  pooling: "attention"                             # clean gated softmax attention
+  attention_dim: 12
+  attention_bias: true
+  attention_gate_bias_init: -1.0
+  attention_temperature: 1.0
+  head_type: "linear_corn"
+  head_hidden: 64
+  feature_gate: false
+  input_dropout: 0.15
+  dropout_encoder: 0.2
+  dropout_attention: 0.0
+  dropout_head: 0.3
+
+training:
+  epochs: 100
+  batch_size: 64
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  val_fraction: 0.2
+  patience: 15
+  early_stop_min_delta: 0.0001
+  scheduler_patience: 7
+  min_lr: 1.0e-06
+  max_grad_norm: 1.0
+  loss_type: "corn"
+  lambda_aux: 0.0
+  lambda_feature_gate: 0.0
+  force_cpu: false
+
+validation:
+  scheme: "loco"                                   # "loco" for cross-line transfer; "group" (inner_val: false) for two-line model
+  inner_val: true
+  held_out_line: "2"
+  monitor_metric: "val/mae_s"
+
+evaluate:
+  n_bag_samples: 30
+  n_bag_samples_explain: 30
+  n_bag_samples_attention: 1000
+  skip_treatments: false
+  checkpoint_path: null
+
+outputs:
+  checkpoint_dir: "outputs/geglu_final/checkpoints/"
+  log_dir:        "outputs/geglu_final/logs/"
+  figure_dir:     "outputs/geglu_final/figures/"
+
+wandb:
+  project: "MILAgeScore_Final"
+  run_name: "geglu_final_p05_15"
+  tags: ["MIL", "GEGLU", "ordinal", "CORN", "P5-P15", "reduced-channels", "final"]
+  notes: "Frozen arm5_geglu production config (5,111 params at D=52)"
