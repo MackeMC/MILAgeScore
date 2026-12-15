@@ -55,9 +55,11 @@ def test_legacy_state_dict_keys_preserved():
 
 @pytest.mark.parametrize("D,expected_params", [
     (42, {"arm0_baseline": 16874, "arm1_mean": 2482, "arm2_clean_softmax": 3095, "arm3a_softmax_prev": 3105,
-          "arm3b_sigmoid_mean": 3095, "arm4_coral": 2879, "arm5_geglu": 4471, "arm6_feat_gate": 3137}),
+          "arm3b_sigmoid_mean": 3095, "arm4_coral": 2879, "arm5_geglu": 4471, "arm6_feat_gate": 3137,
+          "arm5a_geglu_ln": 4519, "arm5b_geglu_ln_wd1e3": 4519, "arm5c_geglu_ln_gate": 4561}),
     (52, {"arm0_baseline": 17194, "arm1_mean": 2802, "arm2_clean_softmax": 3415, "arm3a_softmax_prev": 3425,
-          "arm3b_sigmoid_mean": 3415, "arm4_coral": 3199, "arm5_geglu": 5111, "arm6_feat_gate": 3467}),
+          "arm3b_sigmoid_mean": 3415, "arm4_coral": 3199, "arm5_geglu": 5111, "arm6_feat_gate": 3467,
+          "arm5a_geglu_ln": 5159, "arm5b_geglu_ln_wd1e3": 5159, "arm5c_geglu_ln_gate": 5211}),
 ])
 def test_all_arms_param_counts_and_gradients(D, expected_params):
     K = 11
@@ -65,7 +67,7 @@ def test_all_arms_param_counts_and_gradients(D, expected_params):
     bags = torch.randn(4, 20, D)
     s_labels = torch.tensor([0.0, 0.3, 0.7, 1.0], dtype=torch.float32)
 
-    for arm in runner.ARM_ORDER:
+    for arm in runner.ALL_ARMS:
         cfg = _cfg_for_arm(arm)
         model = build_model(cfg, in_features=D, num_classes=K)
         n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -262,7 +264,7 @@ def test_end_to_end_synthetic_loco_and_runner(tmp_path):
     study_root = tmp_path / "study"
     env = {"PATH": subprocess.os.environ.get("PATH", ""), "WANDB_MODE": "disabled"}
 
-    for arm in ("arm0_baseline", "arm1_mean", "arm3a_softmax_prev", "arm3b_sigmoid_mean", "arm4_coral", "arm5_geglu", "arm6_feat_gate"):
+    for arm in ("arm0_baseline", "arm1_mean", "arm3a_softmax_prev", "arm3b_sigmoid_mean", "arm4_coral", "arm5_geglu", "arm5c_geglu_ln_gate", "arm6_feat_gate"):
         run_dir = study_root / arm / "seed0" / "ho2"
         run_dir.mkdir(parents=True, exist_ok=True)
         cfg = runner.build_run_config(base_cfg, arm, seed=0, held_out="2", run_dir=run_dir,
@@ -285,7 +287,7 @@ def test_end_to_end_synthetic_loco_and_runner(tmp_path):
             assert m["heldout_top25_minus_bot25_p"] == 0.0
         if arm == "arm3b_sigmoid_mean":
             assert "heldout_gate_mean" in m
-        if arm == "arm6_feat_gate":
+        if arm in ("arm6_feat_gate", "arm5c_geglu_ln_gate"):
             assert (run_dir / "feature_gates.csv").exists()
             assert "n_gates_gt_05" in m
 
@@ -300,7 +302,7 @@ def test_end_to_end_synthetic_loco_and_runner(tmp_path):
         assert (ex["pred_scores"] >= 0.0).all() and (ex["pred_scores"] <= 1.0).all()
 
     agg = runner.aggregate(study_root)
-    assert agg is not None and len(agg) == 7
+    assert agg is not None and len(agg) == 8
     assert (study_root / "runs.csv").exists()
     assert (study_root / "aggregate.csv").exists()
     assert (study_root / "passage_scores.csv").exists()
@@ -313,5 +315,14 @@ def test_runner_dry_run_cli():
     assert "8 arms x 3 seeds x 2 lines = 48 runs" in res.stdout
     for arm in runner.ARM_ORDER:
         assert arm in res.stdout
+
+    res2 = subprocess.run([sys.executable, str(PROJECT_ROOT / "run_arch_ablation_loco.py"), "--dry-run",
+                           "--arms", *runner.GEGLU_TUNE_ARMS],
+                          cwd=str(PROJECT_ROOT), capture_output=True, text=True)
+    assert res2.returncode == 0, res2.stderr
+    assert "3 arms x 3 seeds x 2 lines = 18 runs" in res2.stdout
+    for arm in runner.GEGLU_TUNE_ARMS:
+        assert arm in res2.stdout
+
     src = (PROJECT_ROOT / "run_arch_ablation_loco.py").read_text(encoding="utf-8")
     assert 'PYTHONIOENCODING="utf-8"' in src and 'PYTHONUTF8="1"' in src

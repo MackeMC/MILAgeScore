@@ -12,6 +12,11 @@ Runs the 7-arm (8-variant) A/B comparison across both LOCO directions (ho1, ho2)
   arm5_geglu         : Bilinear GEGLU encoder + input_dropout=0.15 (override with --pooling / --head)
   arm6_feat_gate     : Sparse per-feature gate (L1 lambda=0.05, w_manual=w_latent=1.0; override with --pooling / --head)
 
+Focused arm5_geglu hyperparameter follow-up variants (clean softmax + linear CORN):
+  arm5a_geglu_ln       : arm5_geglu + encoder_output_norm=True (cross-line scale norm, +48 params)
+  arm5b_geglu_ln_wd1e3 : arm5a_geglu_ln + weight_decay=1e-3 (lighter head/encoder shrinkage)
+  arm5c_geglu_ln_gate  : arm5b_geglu_ln_wd1e3 + FeatureGate (init=0.0 -> g=0.5, L1 lambda=0.05, w_manual=w_latent=1.0)
+
 All arms share identical LOCO splits, deterministic inner-validation bags, and val/mae_s selection.
 Held-out line metrics and attention/gate selectivity diagnostics are computed post-hoc on the selected
 checkpoint and never used for model selection.
@@ -19,7 +24,8 @@ checkpoint and never used for model selection.
 Usage (project root):
   python run_arch_ablation_loco.py --dry-run
   python run_arch_ablation_loco.py --name arch_v1 --arms arm0_baseline arm1_mean arm2_clean_softmax arm3a_softmax_prev arm3b_sigmoid_mean
-  python run_arch_ablation_loco.py --name arch_v1 --arms arm4_coral arm5_geglu arm6_feat_gate --pooling sigmoid_mean
+  python run_arch_ablation_loco.py --name arch_v1 --arms arm4_coral arm5_geglu arm6_feat_gate --pooling attention
+  python run_arch_ablation_loco.py --name arch_v1 --arms arm5a_geglu_ln arm5b_geglu_ln_wd1e3 arm5c_geglu_ln_gate
   python run_arch_ablation_loco.py --name arch_v1 --resume
   python run_arch_ablation_loco.py --name arch_v1 --aggregate
   python run_arch_ablation_loco.py --name arch_v1 --rescore
@@ -54,6 +60,8 @@ ARM_ORDER = [
     "arm0_baseline", "arm1_mean", "arm2_clean_softmax", "arm3a_softmax_prev",
     "arm3b_sigmoid_mean", "arm4_coral", "arm5_geglu", "arm6_feat_gate",
 ]
+GEGLU_TUNE_ARMS = ["arm5a_geglu_ln", "arm5b_geglu_ln_wd1e3", "arm5c_geglu_ln_gate"]
+ALL_ARMS = ARM_ORDER + GEGLU_TUNE_ARMS
 
 
 def arm_patch(arm: str, pooling_override: str = None, head_override: str = None) -> tuple[dict, dict, dict]:
@@ -85,6 +93,21 @@ def arm_patch(arm: str, pooling_override: str = None, head_override: str = None)
         m["encoder_type"] = "geglu"
         m["input_dropout"] = 0.15
         t["loss_type"] = "coral" if m["head_type"] == "coral" else "corn"
+    elif arm in GEGLU_TUNE_ARMS:
+        m["pooling"] = pooling_override or "attention"
+        m["head_type"] = head_override or "linear_corn"
+        m["encoder_type"] = "geglu"
+        m["encoder_output_norm"] = True
+        m["input_dropout"] = 0.15
+        t["loss_type"] = "coral" if m["head_type"] == "coral" else "corn"
+        if arm in ("arm5b_geglu_ln_wd1e3", "arm5c_geglu_ln_gate"):
+            t["weight_decay"] = 1e-3
+        if arm == "arm5c_geglu_ln_gate":
+            m["feature_gate"] = True
+            m["feature_gate_init"] = 0.0
+            t["lambda_feature_gate"] = 0.05
+            b["w_manual"] = 1.0
+            b["w_latent"] = 1.0
     elif arm == "arm6_feat_gate":
         m["pooling"] = pooling_override or "sigmoid_mean"
         m["head_type"] = head_override or "linear_corn"
@@ -95,7 +118,7 @@ def arm_patch(arm: str, pooling_override: str = None, head_override: str = None)
         b["w_manual"] = 1.0
         b["w_latent"] = 1.0
     else:
-        raise ValueError(f"Unknown arm '{arm}'. Expected one of {ARM_ORDER}.")
+        raise ValueError(f"Unknown arm '{arm}'. Expected one of {ALL_ARMS}.")
     return m, t, b
 
 
@@ -327,7 +350,7 @@ def finish_run(run_dir: Path, project_root: Path) -> dict:
 
 
 def iter_run_dirs(root: Path):
-    for d in sorted(root.glob("arm*/seed*/ho*")):
+    for d in sorted(root.glob("*/seed*/ho*")):
         if d.is_dir():
             yield d
 
@@ -390,11 +413,11 @@ def main():
     p.add_argument("--name", help="Study folder under --root (default: arch_YYYYMMDD_HHMMSS)")
     p.add_argument("--root", default=DEFAULT_ROOT, help=f"Parent directory for studies (default: {DEFAULT_ROOT})")
     p.add_argument("--config", default=BASE_CONFIG, help=f"Base YAML config (default: {BASE_CONFIG})")
-    p.add_argument("--arms", nargs="+", choices=ARM_ORDER, default=ARM_ORDER, help="Subset of arms to run")
+    p.add_argument("--arms", nargs="+", choices=ALL_ARMS, default=ARM_ORDER, help="Subset of arms to run")
     p.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
     p.add_argument("--held-out", nargs="+", default=HELD_OUT)
     p.add_argument("--pooling", choices=["attention", "mean", "attention_prevalence", "sigmoid_mean"], default=None,
-                   help="Override pooling for Arms 4-6 (default: sigmoid_mean)")
+                   help="Override pooling for Arms 4-6 and 5a-5c")
     p.add_argument("--head", choices=["linear_corn", "coral"], default=None,
                    help="Override head for Arms 5-6 (default: linear_corn)")
     p.add_argument("--resume", action="store_true", help="Skip runs with a .done marker")
@@ -430,7 +453,7 @@ def main():
     if args.dry_run:
         for i, (arm, seed, ho) in enumerate(plan, 1):
             mp, tp, bp = arm_patch(arm, pooling_override=args.pooling, head_override=args.head)
-            print(f"  [{i:02d}/{len(plan)}] {arm:20s} seed={seed} ho={ho}  enc={mp['encoder_type']}({mp['encoder_hidden']}->{mp['embedding_dim']}) "
+            print(f"  [{i:02d}/{len(plan)}] {arm:20s} seed={seed} ho={ho}  enc={mp['encoder_type']}({mp['encoder_hidden']}->{mp['embedding_dim']},ln={mp['encoder_output_norm']}) "
                   f"pool={mp['pooling']} head={mp['head_type']} gate={mp['feature_gate']} lr={tp['learning_rate']} wd={tp['weight_decay']}")
         return
 
