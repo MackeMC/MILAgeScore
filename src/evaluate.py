@@ -24,8 +24,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from coral_pytorch.dataset import corn_label_from_logits
-from src.scoring import rank_from_logits, score_from_logits
+from src.scoring import rank_from_logits, score_from_logits, scoring_mode_from_model
 from scipy.stats import mannwhitneyu, spearmanr
 from tqdm import tqdm
 
@@ -101,6 +100,7 @@ def predict_group_age_score(
     unique_wells = np.unique(well_names)
     well_idx     = {w: np.where(well_names == w)[0] for w in unique_wells}
 
+    mode = scoring_mode_from_model(model)
     all_scores = []
     all_ranks  = []
 
@@ -124,8 +124,8 @@ def predict_group_age_score(
 
         logits, _ = model(bag)
         # Continuous expected-value score (granular) + discrete rank (reference).
-        pred_score = float(score_from_logits(logits, encoder.num_classes).item())
-        pred_rank = float(rank_from_logits(logits).item())
+        pred_score = float(score_from_logits(logits, encoder.num_classes, mode=mode).item())
+        pred_rank = float(rank_from_logits(logits, mode=mode).item())
 
         all_scores.append(pred_score)
         all_ranks.append(pred_rank)

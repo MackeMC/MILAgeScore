@@ -237,11 +237,18 @@ def run_metrics(run_dir: Path, scores: pd.DataFrame, cfg: dict) -> dict:
     ep_files = sorted(Path(cfg["outputs"]["log_dir"]).glob("epochs_*.csv"))
     if ep_files:
         ep = pd.read_csv(ep_files[0]); shutil.copy2(ep_files[0], run_dir / "epochs.csv")
-        b = ep.loc[ep["innerval_mae"].idxmin()]                       # first minimum = the saved 'best' checkpoint
+        if "is_best" in ep.columns and (ep["is_best"] == 1).any():
+            b = ep.loc[ep["is_best"] == 1].iloc[-1]
+        elif "innerval_mae_s" in ep.columns:
+            b = ep.loc[ep["innerval_mae_s"].idxmin()]
+        else:
+            b = ep.loc[ep["innerval_mae"].idxmin()]
         m.update({"best_epoch": int(b["epoch"]), "n_epochs": int(len(ep)), "train_loss": float(b["train_loss"]),
                   "train_mae": float(b["train_mae"]), "innerval_loss": float(b["innerval_loss"]),
                   "innerval_mae": float(b["innerval_mae"]), "heldout_loss": float(b["heldout_loss"]),
                   "gap": float(b["innerval_loss"] - b["train_loss"])})
+        if "innerval_mae_s" in b.index:
+            m["innerval_mae_s"] = float(b["innerval_mae_s"])
     n_groups = int(scores.loc[scores["set"] == "train", "passage"].nunique())
     m["steps_per_epoch"] = n_groups * cfg["bags"]["bags_per_group"] // cfg["training"]["batch_size"]
     if "best_epoch" in m: m["steps_to_best"] = m["steps_per_epoch"] * m["best_epoch"]

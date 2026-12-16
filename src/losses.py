@@ -28,9 +28,11 @@ Key responsibilities:
 import numpy as np
 import torch
 import torch.nn as nn
-from coral_pytorch.losses import corn_loss
-from coral_pytorch.dataset import corn_label_from_logits
+from coral_pytorch.losses import coral_loss, corn_loss
+from coral_pytorch.dataset import levels_from_labelbatch
 from scipy.stats import spearmanr
+
+from src.scoring import expected_rank_from_logits_diff
 
 # ── Ordinal Label Encoder ──────────────────────────────────────────────────────
 class OrdinalLabelEncoder:
@@ -171,97 +173,94 @@ class CORNLoss(nn.Module):
         return corn_loss(logits, rank_labels, self.num_classes)
 
 
-# ── Optional Auxiliary Loss ────────────────────────────────────────────────────
-class ContinuousAgeLoss(nn.Module):
+# ── CORAL Loss Wrapper ─────────────────────────────────────────────────────────
+class CORALLoss(nn.Module):
     """
-    Auxiliary MSE loss between predicted continuous score s_hat and true s.
-
-    Can be combined with CORN loss as a secondary signal:
-        total_loss = corn_loss + lambda_aux * mse_loss
-
-    Useful during early training when CORN loss gradients are sparse due
-    to the conditional subset structure of the CORN formulation.
-    Set lambda_aux = 0.0 to disable entirely.
-
-    The predicted s_hat is derived from CORN logits via:
-        s_hat = predicted_rank / (num_classes - 1)
-    which maps rank indices linearly back onto [0, 1].
+    Wrapper around coral_pytorch.losses.coral_loss normalised by (num_classes - 1)
+    so gradient scale matches CORNLoss (~0.693 at init).
     """
 
     def __init__(self, encoder: OrdinalLabelEncoder):
         super().__init__()
         self.encoder     = encoder
         self.num_classes = encoder.num_classes
+
+    def forward(self, logits: torch.Tensor, s_labels: torch.Tensor) -> torch.Tensor:
+        rank_labels = self.encoder.encode(s_labels)
+        levels = levels_from_labelbatch(rank_labels, self.num_classes).to(logits.device)
+        return coral_loss(logits, levels) / (self.num_classes - 1)
+
+
+# ── Optional Auxiliary Loss ────────────────────────────────────────────────────
+class ContinuousAgeLoss(nn.Module):
+    """
+    Differentiable auxiliary MSE loss between expected continuous score s_hat and true s.
+    """
+
+    def __init__(self, encoder: OrdinalLabelEncoder, mode: str = "corn"):
+        super().__init__()
+        self.encoder     = encoder
+        self.num_classes = encoder.num_classes
+        self.mode        = mode.lower()
         self.mse         = nn.MSELoss()
 
-    def forward(
-        self,
-        logits: torch.Tensor,
-        s_labels: torch.Tensor,
-    ) -> torch.Tensor:
-        """
-        Parameters
-        ----------
-        logits   : (batch_size, num_classes - 1)
-        s_labels : (batch_size,) float32 — true continuous s
-
-        Returns
-        -------
-        loss : scalar MSE between predicted and true s
-        """
-
-        pred_ranks  = corn_label_from_logits(logits).float()
-        pred_scores = pred_ranks / (self.num_classes - 1)
+    def forward(self, logits: torch.Tensor, s_labels: torch.Tensor) -> torch.Tensor:
+        pred_scores = expected_rank_from_logits_diff(logits, mode=self.mode) / (self.num_classes - 1)
         return self.mse(pred_scores, s_labels.to(logits.device))
 
 
 # ── Combined Loss ──────────────────────────────────────────────────────────────
 class MILAgeLoss(nn.Module):
     """
-    Combined training loss: CORN + optional auxiliary continuous MSE.
-
-        L = corn_loss + lambda_aux * mse_loss
-
-    lambda_aux = 0.0 (default) disables the auxiliary term entirely,
-    falling back to pure CORN. Set to 0.1–0.5 if early training is slow
-    to converge.
-
-    Parameters
-    ----------
-    encoder    : OrdinalLabelEncoder
-    lambda_aux : float — weight on auxiliary MSE loss
+    Combined training loss:
+        L = ordinal_loss (CORN or CORAL) + lambda_aux * mse_loss + lambda_feature_gate * mean(m)
     """
 
-    def __init__(self, encoder: OrdinalLabelEncoder, lambda_aux: float = 0.0):
+    def __init__(
+        self,
+        encoder: OrdinalLabelEncoder,
+        lambda_aux: float = 0.0,
+        loss_type: str = "corn",
+        lambda_feature_gate: float = 0.0,
+    ):
         super().__init__()
-        self.corn_loss  = CORNLoss(encoder)
-        self.aux_loss   = ContinuousAgeLoss(encoder) if lambda_aux > 0.0 else None
-        self.lambda_aux = lambda_aux
+        self.loss_type = loss_type.lower()
+        if self.loss_type == "corn":
+            self.ordinal_loss = CORNLoss(encoder)
+        elif self.loss_type == "coral":
+            self.ordinal_loss = CORALLoss(encoder)
+        else:
+            raise ValueError(f"Unknown loss_type '{loss_type}'. Expected 'corn' or 'coral'.")
+        self.corn_loss = self.ordinal_loss  # backward-compatibility alias
+        self.aux_loss = ContinuousAgeLoss(encoder, mode=self.loss_type) if lambda_aux > 0.0 else None
+        self.lambda_aux = float(lambda_aux)
+        self.lambda_feature_gate = float(lambda_feature_gate)
 
     def forward(
         self,
         logits: torch.Tensor,
         s_labels: torch.Tensor,
+        feature_gates: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict]:
-        """
-        Returns
-        -------
-        total_loss      : scalar torch.Tensor
-        loss_components : dict — 'loss/corn', 'loss/aux', 'loss/total'
-                          for granular wandb logging
-        """
-        l_corn = self.corn_loss(logits, s_labels)
+        l_ord = self.ordinal_loss(logits, s_labels)
+        total = l_ord
 
         if self.aux_loss is not None and self.lambda_aux > 0.0:
-            l_aux  = self.aux_loss(logits, s_labels)
-            total  = l_corn + self.lambda_aux * l_aux
+            l_aux = self.aux_loss(logits, s_labels)
+            total = total + self.lambda_aux * l_aux
         else:
-            l_aux  = torch.tensor(0.0)
-            total  = l_corn
+            l_aux = torch.tensor(0.0, device=logits.device)
+
+        if feature_gates is not None and self.lambda_feature_gate > 0.0:
+            l_gate = feature_gates.mean()
+            total = total + self.lambda_feature_gate * l_gate
+        else:
+            l_gate = torch.tensor(0.0, device=logits.device)
 
         return total, {
-            'loss/corn'  : l_corn.item(),
-            'loss/aux'   : l_aux.item() if isinstance(l_aux, torch.Tensor) else 0.0,
+            'loss/corn'  : l_ord.item(),
+            'loss/aux'   : l_aux.item(),
+            'loss/gate'  : l_gate.item(),
             'loss/total' : total.item(),
         }
 
@@ -350,10 +349,21 @@ def build_loss(
     criterion : MILAgeLoss
     encoder   : OrdinalLabelEncoder — also used in train.py and evaluate.py
     """
-    s_values   = labels_df['s'].unique()
-    encoder    = OrdinalLabelEncoder(s_values)
-    lambda_aux = cfg['training'].get('lambda_aux', 0.0)
-    criterion  = MILAgeLoss(encoder=encoder, lambda_aux=lambda_aux)
+    s_values            = labels_df['s'].unique()
+    encoder             = OrdinalLabelEncoder(s_values)
+    head_type           = (cfg.get('model', {}).get('head_type') or 'mlp_corn').lower()
+    default_loss        = 'coral' if head_type == 'coral' else 'corn'
+    loss_type           = (cfg.get('training', {}).get('loss_type') or default_loss).lower()
+    if (head_type == 'coral') != (loss_type == 'coral'):
+        raise ValueError(f"Mismatched model.head_type='{head_type}' and training.loss_type='{loss_type}'.")
+    lambda_aux          = cfg['training'].get('lambda_aux', 0.0)
+    lambda_feature_gate = cfg['training'].get('lambda_feature_gate', 0.0)
+    criterion           = MILAgeLoss(
+        encoder=encoder,
+        lambda_aux=lambda_aux,
+        loss_type=loss_type,
+        lambda_feature_gate=lambda_feature_gate,
+    )
 
-    print(f"\nLoss: CORN  +  {lambda_aux} × MSE auxiliary")
+    print(f"\nLoss: {loss_type.upper()}  +  {lambda_aux} x MSE aux  +  {lambda_feature_gate} x L1 gate")
     return criterion, encoder

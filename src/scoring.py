@@ -69,94 +69,57 @@ import torch
 
 
 # ── Internal: cumulative survival probabilities ────────────────────────────────
-def _cumulative_survival(logits: torch.Tensor) -> torch.Tensor:
+def scoring_mode_from_model(model) -> str:
+    """Return 'coral' for CORAL heads and 'corn' for CORN heads."""
+    return getattr(model, "scoring_mode", "corn")
+
+
+def _cumulative_survival(logits: torch.Tensor, mode: str = "corn") -> torch.Tensor:
     """
-    Compute the rank-monotonic cumulative survival probabilities from CORN logits.
+    Compute cumulative survival probabilities P(Y >= k), k = 1 ... K-1.
 
-        P(Y >= k) = prod_{j=1}^{k} sigmoid(logit_j),  for k = 1 ... K-1
-
-    Parameters
-    ----------
-    logits : torch.Tensor, shape (B, K-1)
-
-    Returns
-    -------
-    cum : torch.Tensor, shape (B, K-1)
-        cum[:, k-1] = P(Y >= k). Values are non-increasing along dim=1 by
-        construction (each factor is a sigmoid in (0, 1)).
+    mode == 'corn'  : P(Y >= k) = prod_{j=1}^{k} sigmoid(logit_j)  (conditional chain rule)
+    mode == 'coral' : P(Y >= k) = sigmoid(logit_k)                 (unconditional cumulative)
     """
     if logits.dim() != 2:
         raise ValueError(
             f"Expected logits of shape (B, K-1); got shape {tuple(logits.shape)}. "
             f"Add a batch dimension with .unsqueeze(0) for a single bag."
         )
-    return torch.sigmoid(logits).cumprod(dim=1)
+    m = mode.lower()
+    if m == "corn":
+        return torch.sigmoid(logits).cumprod(dim=1)
+    if m == "coral":
+        return torch.sigmoid(logits)
+    raise ValueError(f"Unknown scoring mode '{mode}'. Expected 'corn' or 'coral'.")
+
+
+def expected_rank_from_logits_diff(logits: torch.Tensor, mode: str = "corn") -> torch.Tensor:
+    """Differentiable continuous expected rank E[Y] = sum_{k=1}^{K-1} P(Y >= k)."""
+    return _cumulative_survival(logits, mode=mode).sum(dim=1)
 
 
 # ── Discrete rank (matches coral_pytorch.corn_label_from_logits) ────────────────
 @torch.no_grad()
-def rank_from_logits(logits: torch.Tensor) -> torch.Tensor:
+def rank_from_logits(logits: torch.Tensor, mode: str = "corn") -> torch.Tensor:
     """
     Discrete predicted rank — the number of survival probabilities exceeding 0.5.
-
-    This is identical to coral_pytorch's `corn_label_from_logits` and is the
-    quantity to report for rank-space MAE / MZOE (the metric the CORN loss
-    optimises). Use this ONLY for integer-rank reporting; use
-    `score_from_logits` for any continuous age score.
-
-    Parameters
-    ----------
-    logits : torch.Tensor, shape (B, K-1)
-
-    Returns
-    -------
-    ranks : torch.Tensor, shape (B,), dtype long — integer ranks in [0, K-1].
     """
-    cum = _cumulative_survival(logits)
+    cum = _cumulative_survival(logits, mode=mode)
     return (cum > 0.5).sum(dim=1).long()
 
 
 # ── Continuous expected rank ───────────────────────────────────────────────────
 @torch.no_grad()
-def expected_rank_from_logits(logits: torch.Tensor) -> torch.Tensor:
-    """
-    Continuous expected rank E[Y] = sum_{k=1}^{K-1} P(Y >= k).
-
-    Derived directly from the cumulative survival probabilities, so it is
-    numerically stable and free of the boundary double-counting that arises
-    when reconstructing per-class probabilities and differencing them.
-
-    Parameters
-    ----------
-    logits : torch.Tensor, shape (B, K-1)
-
-    Returns
-    -------
-    expected_rank : torch.Tensor, shape (B,) — continuous ranks in [0, K-1].
-    """
-    cum = _cumulative_survival(logits)
-    return cum.sum(dim=1)
+def expected_rank_from_logits(logits: torch.Tensor, mode: str = "corn") -> torch.Tensor:
+    """Continuous expected rank E[Y] = sum_{k=1}^{K-1} P(Y >= k)."""
+    return _cumulative_survival(logits, mode=mode).sum(dim=1)
 
 
 # ── Continuous age score in [0, 1] ─────────────────────────────────────────────
 @torch.no_grad()
-def score_from_logits(logits: torch.Tensor, num_classes: int) -> torch.Tensor:
-    """
-    Continuous age score s_hat = E[rank] / (num_classes - 1)  in [0, 1].
-
-    This is the PRIMARY reportable output of the model. It is the only score
-    function that should be used for trajectory evaluation, treatment
-    comparison and any continuous s_hat reported in the thesis.
-
-    Parameters
-    ----------
-    logits      : torch.Tensor, shape (B, K-1)
-    num_classes : int, K — pass `encoder.num_classes` from the checkpoint.
-
-    Returns
-    -------
-    score : torch.Tensor, shape (B,) — continuous age scores in [0, 1].
-    """
+def score_from_logits(logits: torch.Tensor, num_classes: int, mode: str = "corn") -> torch.Tensor:
+    """Continuous age score s_hat = E[rank] / (num_classes - 1) in [0, 1]."""
     if num_classes < 2:
         raise ValueError(f"num_classes must be >= 2; got {num_classes}.")
     if logits.shape[1] != num_classes - 1:
@@ -166,63 +129,35 @@ def score_from_logits(logits: torch.Tensor, num_classes: int) -> torch.Tensor:
             f"output dimension disagree — load num_classes from the checkpoint "
             f"encoder rather than recomputing it."
         )
-    return expected_rank_from_logits(logits) / (num_classes - 1)
+    return expected_rank_from_logits(logits, mode=mode) / (num_classes - 1)
 
 
 # ── Full rank probability distribution (for plotting / diagnostics only) ───────
 @torch.no_grad()
-def probs_from_logits(logits: torch.Tensor) -> torch.Tensor:
-    """
-    Full per-rank probability distribution P(Y = k), k = 0 ... K-1.
+def probs_from_logits(logits: torch.Tensor, mode: str = "corn") -> torch.Tensor:
+    """Full per-rank probability distribution P(Y = k), k = 0 ... K-1."""
+    cum = _cumulative_survival(logits, mode=mode)
+    ones = torch.ones(logits.shape[0], 1, device=logits.device, dtype=cum.dtype)
+    survival = torch.cat([ones, cum], dim=1)
 
-    Use this ONLY for visualising the rank distribution. Do NOT use it to
-    compute the age score — `score_from_logits` (expected value from cumulative
-    survival) is the stable, canonical path.
-
-    Construction
-    ------------
-        survival[:, 0]   = 1                                  (P(Y >= 0))
-        survival[:, k]   = P(Y >= k) = cumprod sigmoid        (k = 1 ... K-1)
-        P(Y = k)         = P(Y >= k) - P(Y >= k+1)            (k = 0 ... K-2)
-        P(Y = K-1)       = P(Y >= K-1)                        (last rank)
-
-    Because survival is rank-monotonic, every P(Y = k) is non-negative and the
-    distribution sums to 1 exactly — no renormalisation needed (a small clamp
-    guards against floating-point noise only).
-
-    Parameters
-    ----------
-    logits : torch.Tensor, shape (B, K-1)
-
-    Returns
-    -------
-    probs : torch.Tensor, shape (B, K) — sums to 1 along dim=1.
-    """
-    cum   = _cumulative_survival(logits)                       # (B, K-1) = P(Y>=k), k=1..K-1
-    ones  = torch.ones(logits.shape[0], 1, device=logits.device, dtype=cum.dtype)
-    survival = torch.cat([ones, cum], dim=1)                   # (B, K)   = P(Y>=k), k=0..K-1
-
-    # P(Y = k) = P(Y >= k) - P(Y >= k+1) for k = 0 ... K-1, with P(Y >= K) = 0.
     zeros = torch.zeros(logits.shape[0], 1, device=logits.device, dtype=cum.dtype)
-    survival_shifted = torch.cat([survival[:, 1:], zeros], dim=1)   # P(Y>=k+1)
-    probs = survival - survival_shifted                        # (B, K), non-negative
-
-    probs = probs.clamp(min=0.0)
-    probs = probs / probs.sum(dim=1, keepdim=True)             # guard fp noise only
+    survival_shifted = torch.cat([survival[:, 1:], zeros], dim=1)
+    probs = (survival - survival_shifted).clamp(min=0.0)
+    probs = probs / probs.sum(dim=1, keepdim=True).clamp(min=1e-12)
     return probs
 
 
 # ── NumPy convenience wrappers ─────────────────────────────────────────────────
 @torch.no_grad()
-def score_from_logits_np(logits: torch.Tensor, num_classes: int) -> np.ndarray:
+def score_from_logits_np(logits: torch.Tensor, num_classes: int, mode: str = "corn") -> np.ndarray:
     """Continuous age score as a NumPy array. See `score_from_logits`."""
-    return score_from_logits(logits, num_classes).detach().cpu().numpy()
+    return score_from_logits(logits, num_classes, mode=mode).detach().cpu().numpy()
 
 
 @torch.no_grad()
-def rank_from_logits_np(logits: torch.Tensor) -> np.ndarray:
+def rank_from_logits_np(logits: torch.Tensor, mode: str = "corn") -> np.ndarray:
     """Discrete predicted rank as a NumPy array. See `rank_from_logits`."""
-    return rank_from_logits(logits).detach().cpu().numpy()
+    return rank_from_logits(logits, mode=mode).detach().cpu().numpy()
 
 
 # ── Self-test ──────────────────────────────────────────────────────────────────

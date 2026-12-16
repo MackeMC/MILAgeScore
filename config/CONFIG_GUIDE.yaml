@@ -24,16 +24,28 @@ bags:
                              # Increasing this acts as a form of data augmentation.
   max_well_fraction: 0.35    # Maximum percentage of a well's total cells allowed in one bag.
                              # Ensures the model doesn't overfit to specific cells.
+  deterministic_val_bags: true # If true, pre-sample validation & held-out bags once per run
+                             # so checkpoint selection is not noisy across epochs.
   random_seed: 42
 
 model:
   # Architecture dimensions
+  encoder_type: "mlp"        # "mlp" (default) | "geglu" (bilinear gated MLP)
   encoder_hidden: 256        # Width of the Instance Encoder layers.
   embedding_dim: 128         # Size of the latent space before aggregation.
+  encoder_output_norm: true  # false removes trailing LayerNorm on h so cell norm carries magnitude.
+  pooling: "attention"       # "attention" | "mean" | "attention_prevalence" | "sigmoid_mean"
   attention_dim: 64          # Bottleneck size in the Gated Attention mechanism.
-  head_hidden: 64            # Size of the hidden layer in the CORN ranking head.
-  
+  attention_bias: false      # true enables bias terms on V, U, w (with gate bias init).
+  attention_gate_bias_init: -1.0 # Initial bias on U when attention_bias=true.
+  attention_temperature: 1.0 # Softmax / sigmoid temperature (> 0).
+  head_type: "mlp_corn"      # "mlp_corn" (default) | "linear_corn" | "coral"
+  head_hidden: 64            # Size of the hidden layer in the MLP CORN ranking head.
+  feature_gate: false        # true adds a learnable per-feature sigmoid gate before the encoder.
+  feature_gate_init: 1.0     # Initial logit for feature_gate (sigmoid(1.0) ≈ 0.73).
+
   # Regularisation
+  input_dropout: 0.0         # Feature-level dropout applied to cell inputs during training.
   dropout_encoder: 0.3       # Dropout in the feature processing stage.
   dropout_attention: 0.25    # Dropout in the aggregation stage.
   dropout_head: 0.3          # Dropout in the final ranking stage.
@@ -45,7 +57,9 @@ training:
   weight_decay: 0.0001
   val_fraction: 0.2          # Percentage of data used for validation (if not using LOCO).
   patience: 15               # Early stopping: epochs to wait for improvement before halting.
-  lambda_aux: 0.0            # Weight for auxiliary loss (if implemented).
+  loss_type: null            # null = auto-infer from model.head_type ("corn" | "coral").
+  lambda_aux: 0.0            # Weight for differentiable continuous expected-rank SmoothL1 loss.
+  lambda_feature_gate: 0.0   # L1 sparsity penalty on mean feature gate value (when feature_gate=true).
   force_cpu: false           # Set to true to bypass GPU acceleration.
 
 validation:
@@ -53,6 +67,7 @@ validation:
   # "loco"  = Leave-One-Cell-Line-Out (train on all lines except 'held_out_line').
   scheme: "loco"          
   held_out_line: "2"      # The specific identifier of the cell line to hold out for testing.
+  monitor_metric: "val/mae_s" # Metric for LR scheduler, early stopping, and best checkpoint.
 
 evaluate:
   n_bag_samples: 30           # Number of random bags to average over for the final Age Score.
